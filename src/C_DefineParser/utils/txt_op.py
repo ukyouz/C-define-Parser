@@ -57,12 +57,8 @@ REG_SPECIAL_SIZEOFTYPES = [
     re.compile(r"sizeof\(\s*U32\s*\)"),
     re.compile(r"sizeof\(\s*U64\s*\)"),
 ]
-REG_SPECIAL_TYPES = [
-    re.compile(r"\(\s*U8\s*\)"),
-    re.compile(r"\(\s*U16\s*\)"),
-    re.compile(r"\(\s*U32\s*\)"),
-    re.compile(r"\(\s*U64\s*\)"),
-]
+REG_CAST = re.compile(r"\(\s*U(8|16|32|64)\s*\)")
+REG_OPERAND = re.compile(r"\s*(?:[+~-]\s*)*(?:\w+(?:\s*(?=\())?|'.'|(?=\())")
 REGEX_OPERATOR_NOT = re.compile(r"!([^=])")
 REGEX_CHAR = re.compile(r"'([ -~])'")
 
@@ -70,18 +66,22 @@ def convert_op_c2py(txt: str) -> str:
     # remove integer literals type hint
     for re_reg in REG_LITERALS:
         txt = re_reg.sub(r"\1", txt)
-    # calculate size of special type
-    # transform type cascading to bit mask for equivalence calculation
-    for data_sz, reg_sizeof_type, reg_special_type in zip(
-        [1, 2, 4, 8], REG_SPECIAL_SIZEOFTYPES, REG_SPECIAL_TYPES
-    ):
-        # limitation:
-        #   for equation like (U32)1 << (U32)(15) may be calculated to wrong value
-        #   due to operator order
-        # sizeof(U16) -> 2
-        txt = reg_sizeof_type.sub(str(data_sz), txt)
-        # (U16)x -> 0xFFFF & x
-        txt = reg_special_type.sub("0x%s & " % ("F" * data_sz * 2), txt)
+    for size, pattern in zip([1, 2, 4, 8], REG_SPECIAL_SIZEOFTYPES):
+        txt = pattern.sub(str(size), txt)
+
+    # Process inner casts first. A cast binds to its operand, whereas
+    # Python's bitwise & would also capture surrounding arithmetic.
+    for cast in reversed(list(REG_CAST.finditer(txt))):
+        operand = REG_OPERAND.match(txt, cast.end())
+        if operand is None:
+            continue
+        end = operand.end()
+        # Include a parenthesized expression or the arguments of a macro call.
+        end += len(get_token_param_str(txt[end:]))
+        mask = "0x" + "F" * (int(cast[1]) // 4)
+        value = txt[cast.end():end].strip()
+        txt = txt[:cast.start()] + f"({mask} & {value})" + txt[end:]
+
     # syntax translation from C -> Python
     txt = txt.replace("/", "//")
     txt = txt.replace("&&", " and ")
